@@ -36,8 +36,9 @@ mini-benchmark.
   `output_schema` (typed `Verdict`/`Answer` boundaries), `vidbyte.evals`
   (graders as verifiers + the benchmark harness), `EvalClient`/`EvalRegistry`
   (persisted baseline-vs-RLM comparison), repository prompt assets
-  (`Prompt.REFLEXION_AGENT_SYSTEM_PROMPT`, `Prompt.EVALS_LLM_JUDGE`,
-  `Prompt.EVALS_RUBRIC`), budget/safety middleware, and continual tracing.
+  (`Prompt.EVALS_LLM_JUDGE` seeding the verifier prompt, the `reflexion.*`
+  assets consumed by the reflexion context-window algorithm), and
+  budget/safety middleware.
 - Teach the RLM concept chronologically: what an RLM is, then each loop
   component, then the harness, then measurement — every markdown cell teaching
   something, per the cookbook skill.
@@ -125,18 +126,21 @@ mini-benchmark.
    `ModelRetryMiddleware`), per cookbook skill.
 8. The notebook MUST show the **review→revise transcript** for at least one
    question from `AdversarialAgent.last_result.rounds` (typed records, not a
-   hand-rendered string), and expose the worker's continual-trace artifact
-   (`TraceOption.continual(ActionTrace)` on the worker child).
-9. The notebook MUST build system prompts from repository prompt assets
-   (`Prompts().get(...)` with `Prompt.REFLEXION_AGENT_SYSTEM_PROMPT` for the
-   worker and `Prompt.EVALS_LLM_JUDGE`/`Prompt.EVALS_RUBRIC` for the judge),
-   not only hand-written strings.
+   hand-rendered string) — `last_result` is the RLM's run report (the
+   continual-trace artifact is the droid notebook's mechanism; this notebook
+   deliberately keeps the worker lean so the 5-call cost formula stays
+   exact).
+9. The notebook MUST build the verifier prompt from a repository prompt asset
+   (`Prompts().get(Prompt.EVALS_LLM_JUDGE)`) and show the reflexion assets as
+   internal algorithm templates consumed by the reflexion context-window
+   algorithm in the turn-it-up section — not drop-in system prompts.
 10. The "turn it up" section MUST contain live code (not prose) demonstrating
     at least two of: `ContextWindow.preset.reflexion` (in-context
     self-reflection), `ContextWindow.preset.multi_provider_agentic_grader`
-    (multi-provider meta-grading), `agent.persist(...)` sessions with usage
-    rollups (cost-of-reasoning comparison), and a best-of-N search via
-    `ParallelPipeline` (candidate generation → best-by-verifier selection).
+    (multi-provider meta-grading, key-gated), `agent.persist(...)` sessions
+    with usage rollups (cost-of-reasoning comparison), and a best-of-N search
+    via forked generators selected by the verifier (the blueprint's search
+    pillar).
 11. The notebook MUST run top-to-bottom with a single provider key
     (`OPENAI_API_KEY`), in under ~5 minutes of model time, on Python 3.11+.
 12. The offline script `scripts/test_rlm_harness.py` MUST pass deterministically
@@ -151,8 +155,8 @@ mini-benchmark.
   `ADVERSARIAL_ROUNDS=2`, `NUM_ADVERSARIES=1` → 5 child calls per RLM question
   plus grading calls; cost middleware caps every agent; the notebook prints
   total spend.
-- **Observability:** a `VERBOSE` switch prints each review/revision decision;
-  typed `last_result` rendered per question; continual trace artifact shown.
+- **Observability:** a `VERBOSE` switch gates the rendered per-round
+  transcript; typed `last_result` rendered per question.
 - **Testability:** core cells import only stdlib + pydantic at definition time;
   agents are duck-typed in the verification script.
 - **Honesty:** the notebook says what is real (architecture, measured uplift,
@@ -247,34 +251,46 @@ class Verdict(BaseModel):
   approved=False, critique="No structured verdict received.")` so the loop
   still terminates and the failure is visible in the transcript.
 
-### 6.2 `RLM` facade (`# [rlm-core]`)
+### 6.2 The `Answerer` harness wrapper (`# [rlm-core]`)
 
-**File(s):** same notebook (Section 5 cell)
+**File(s):** same notebook (Section 6 cell)
 **Type:** New
 
 #### What it does
-Composes a worker + verifier into an `AdversarialAgent`, and exposes the
-helpers the harness needs: a `run(question) -> str` (the agent API the
-`EvalRunner` targets) and a `transcript(...)` renderer over
-`last_result.rounds`.
+Wraps an agent (the RLM facade or the baseline) behind the harness contract:
+`run(question) -> str` returns the machine-gradeable value, `arun(...)` is the
+async path `EvalRunner` uses, and `transcript()` renders `last_result` into
+display dicts. The wrapper exists because (a) `EvalRunner` forks `BaseAgent`
+targets with `fork(AgentForkSettings(...))` while `AdversarialAgent.fork`
+takes keyword-only safe overrides — the raw facade would crash in `EvalRunner`
+— and (b) both arms must present the same surface and normalize replies to a
+value via `extract_value`. The wrapper clears the agent's `history` before
+every case so question N never sees questions 1..N-1.
 
 #### Interface / API
 ```python
-class RLM:
-    def __init__(self, worker, verifier, *, name="rlm", rounds=2, adversaries=1, verbose=False): ...
-    def run(self, question: str) -> str: ...       # facade.arun(...).content — EvalRunner-compatible
-    def transcript(self) -> list[dict]: ...        # rendered rounds: initial output, per-round score/critique, final output
+class Answerer:
+    def __init__(self, agent, *, name="answerer", model_name=None): ...
+    async def arun(self, question: str) -> str: ...   # EvalRunner contract
+    def run(self, question: str) -> str: ...          # sync notebook path
+    def _transcript(self, reply) -> dict: ...         # single-shot or adversarial rounds
 ```
 
 #### Logic / Algorithm
 1. Build `AdversarialAgent(name=..., system_prompt=..., worker=worker,
    adversary=verifier, settings=AdversarialSettings(num_adversaries=adversaries,
-   adversarial_rounds=rounds, min_successful_adversaries=1))`.
-2. `run` delegates to `facade.run(question).content` (sync — notebook).
-3. `transcript` maps `facade.last_result` — `initial_output`,
-   `AdversarialRoundResult` records (reviews + revision), `final_output` —
-   into plain dicts for display. If `last_result` is `None` (run failed), the
-   renderer says so instead of crashing.
+   adversarial_rounds=rounds, min_successful_adversaries=1))` directly in the
+   agent-construction cell (the facade call is one line; teaching it inline is
+   the point). `Answerer` wraps whichever agent it is handed.
+2. `Answerer.arun` clears the agent's history, runs it, extracts the value,
+   and stores the rendered transcript; `run` is the sync wrapper that refuses
+   to run inside an active event loop (mirroring `BaseAgent.run`).
+3. `_transcript` maps `agent.last_result` — `initial_worker_output`,
+   `AdversarialRoundResult` records (reviews + `revised_worker_output`),
+   `final_output` — into plain dicts for display, rendering each worker
+   output through `answer_text` and each review through `parse_verdict`. If
+   `last_result` is `None` (a plain agent, or a failed run), the renderer
+   falls back to a `single_shot` record instead of crashing.
 
 #### Edge Cases & Error Handling
 - `AdversarialExecutionError` (worker blank, round below
@@ -293,29 +309,34 @@ class RLM:
 **Type:** New
 
 #### What it does
-Builds the mini-benchmark suite and the comparison machinery.
+Pure benchmark data (`BENCHMARK_CASES`, `# [rlm-core]`) plus the suite/
+grader/comparison wiring (live cell): 12 cases, 8 verifiable + 4 open.
 
 ```python
-class Benchmark:  # ~12 cases
-    def verifiable_cases(self) -> list[EvalCase]: ...  # exact-answer arithmetic/word problems, tags=("verifiable",)
-    def open_cases(self) -> list[EvalCase]: ...        # explanation/planning prompts, tags=("open",)
-    def suite(self) -> EvalSuite: ...                  # EvalSuite("rlm-benchmark", all cases)
+BENCHMARK_CASES = [  # # [rlm-core]: prompt, expected, kind ("verifiable"|"open"), rubric for open cases
+    {"prompt": ..., "expected": "24", "kind": "verifiable"},
+    {"prompt": ..., "expected": None, "kind": "open", "rubric": {"correctness": 0.4, "completeness": 0.3, "clarity": 0.3}},
+    ...
+]
 
-def graders_for(case: EvalCase) -> BaseGrader: ...     # deterministic (numeric_answer / contains) for verifiable;
-                                                       # RubricGrader(judge_runner, rubric, threshold) for open cases
+def build_grader(case_spec, judge_agent): ...   # ExactMatchGrader() for verifiable;
+                                                # RubricGrader(judge_runner, rubric, threshold=0.7) for open
 ```
 
 #### Logic / Algorithm
-- Verifiable cases carry `expected=` exact answers; the default grader is an
-  `AllOfGrader(numeric_answer(), ContainsGrader(...))`-style composition —
-  grade the typed `Answer.value` deterministically. Zero judge-model calls.
-- Open cases carry a `grader=` of `RubricGrader(judge_runner=judge_agent,
-  rubric={...}, threshold=0.7)` per case.
-- Comparison: `EvalRunner(baseline_agent, default_grader=...)` and
-  `EvalRunner(rlm, ...)` run the same suite; results render into a DataFrame-
-  free table (stdlib printing) with per-case pass/fail/score, then
-  `EvalClient(db_path=...)` registers both runs and prints the registry
-  comparison.
+- Verifiable cases carry `expected=` exact answers, graded by
+  `ExactMatchGrader` on the extracted `Answer.value` — deterministic, zero
+  judge-model calls.
+- Open cases carry a per-case `grader=` of `RubricGrader(judge_runner=
+  judge_agent, rubric=..., threshold=0.7)`; an open case passes when the
+  weighted rubric score ≥ 0.7.
+- Comparison: both arms run sequentially (`concurrency=1`) through
+  `Answerer` wrappers (per-case history isolation), results render into a
+  stdlib-printed per-case pass/fail/score table, and
+  `EvalClient(db_path=...).registry` (a property — no call) records both runs;
+  `registry.compare("rlm-benchmark", "baseline", "rlm")` prints the
+  `ComparisonReport`. A deterministic core-call count (baseline + RLM + judge
+  calls) is printed; exact dollars come from `Session.usage()` in Section 9.
 
 #### Edge Cases & Error Handling
 - Empty suite → explicit message, never a silent pass.
@@ -329,41 +350,49 @@ def graders_for(case: EvalCase) -> BaseGrader: ...     # deterministic (numeric_
 **File(s):** same notebook
 **Type:** New
 
-- `WORKER_PROMPT` — seeded from `Prompt.REFLEXION_AGENT_SYSTEM_PROMPT`
-  (repository asset), plus the RLM-specific contract: reason step by step into
-  `Answer.reasoning`, put the gradeable answer in `Answer.value`, and treat
-  verifier critique as instructions.
-- `VERIFIER_PROMPT` — the judge role: score 0–10, `approved`, concrete
-  critique; derives its "what good looks like" from `Prompt.EVALS_LLM_JUDGE`.
-- `RUBRIC` — rubric dict for open-ended cases (correctness, completeness,
-  clarity), mirroring `Prompt.EVALS_RUBRIC` intent.
+- `WORKER_PROMPT` — house-style generator prompt (Identity → Goal →
+  Checklist). The SDK's reflexion assets are internal algorithm templates
+  with `{placeholders}` and are consumed by the reflexion context-window
+  algorithm in the turn-it-up section — not drop-in system prompts (the
+  notebook says so explicitly).
+- `VERIFIER_PROMPT` — built **from** the `Prompt.EVALS_LLM_JUDGE` repository
+  asset via `Prompts().get(...)`, with the `Verdict` output contract and an
+  honest note that the asset's `{expected}`-comparison instructions are inert
+  in-loop (no gold answer).
+- `RLM_WORKFLOW_PROMPT` — facade-level workflow instructions.
 
-### 6.5 Agent construction + middleware (Sections 4–5 cells; NOT `# [rlm-core]`)
+### 6.5 Agent construction + middleware (Sections 5–6 cells; NOT `# [rlm-core]`)
 
 **File(s):** same notebook
 **Type:** New
 
-Builds baseline/worker/verifier/judge `BaseAgent`s with
-`provider=PROVIDER`, `model_name=MODEL`, the mandatory middleware list, and
-`max_iterations`. The worker additionally carries
-`trace_option=TraceOption.continual(ActionTrace)`. The verifier carries
-`output_schema=Verdict`; the worker carries `output_schema=Answer`.
-`PermissionPolicy` defaults suffice (no tools).
+Builds worker/verifier/judge/baseline `BaseAgent`s with
+`provider=PROVIDER`, `model_name=MODEL`, `output_schema`, and the mandatory
+middleware list (`build_middleware()` — one guard set per agent). No tools;
+`PermissionPolicy` defaults suffice. `AdversarialSettings` uses the
+`MIN_SUCCESSFUL_ADVERSARIES` constant.
 
 ### 6.6 Running + example output (Sections 6–7 cells)
 
 **File(s):** same notebook
 **Type:** New
 
-- One showcase question run through the RLM with `VERBOSE=True`: prints each
-  round's verdict and the final revision, then renders
-  `rl.transcript()`/`last_result` and the worker's continual trace artifact.
-- The full benchmark comparison (baseline vs RLM), per-case table, pass-rate
-  deltas, registry comparison, total cost.
+- One showcase question run through the RLM: prints each round's verdict and
+  the final revision when `VERBOSE=True`, then renders
+  `rlm.last_transcript`/`last_result` (gated on `VERBOSE`).
+- The full benchmark comparison (baseline vs RLM, both sequential with
+  per-case history isolation via the wrapper), per-case table, pass-rate
+  deltas, deterministic core-call count, registry comparison. Exact dollars
+  are shown via `Session.usage()` in the turn-it-up section.
 - Turn-it-up cells (live code): `ContextWindow.preset.reflexion` applied to a
-  worker variant; `ContextWindow.preset.multi_provider_agentic_grader`;
-  `agent.persist(FileSessionStore(...))` with `usage()` rollups comparing
-  baseline vs RLM cost; best-of-N via `ParallelPipeline` + verifier selection.
+  text-only worker variant (no `output_schema` — reflexion's trials emit
+  plain text); `ContextWindow.preset.multi_provider_agentic_grader`
+  (key-gated: skips with an honest message when fewer than 2 provider keys
+  are configured, instead of a misleading catch-all except);
+  `agent.persist(FileSessionStore(...))` with `usage(prices={MODEL:
+  PRICE_PER_TOKEN})` rollups (note: `Session.usage` prices are per-token, not
+  per-million — the notebook teaches the unit gotcha); best-of-N via
+  `worker.fork(AgentForkSettings(name=...))` + verifier selection.
 - Section 7: realistic example output (benchmark table + one transcript) —
   from the calibration run if keys are available, else curated with an honest
   "expected" label.
@@ -436,8 +465,8 @@ Counts: **3 created, 2 modified, 0 deleted.**
   after a rejected round (assert on forwarded prompt content).
 - `transcript()` → renders initial output, per-round score/critique, final
   output; handles `last_result=None` (failed run) without raising.
-- Verifiable grading → `numeric_answer`/contains graders pass/fail exactly on
-  the typed `Answer.value` with no judge model invoked.
+- Verifiable grading → `ExactMatchGrader` passes/fails exactly on the typed
+  `Answer.value` with no judge model invoked.
 - Fallbacks → missing structured output on worker/verifier degrades to the
   documented fallback, not a crash.
 - Empty suite → explicit message.

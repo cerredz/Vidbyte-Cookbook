@@ -217,6 +217,20 @@ def t_core_cells_do_not_import_vidbyte():
             assert "vidbyte" not in src, "core cells must not import vidbyte"
 
 
+def t_answerer_clears_history_before_each_case():
+    class HistoryAgent(FakeAgent):
+        def __init__(self, reply):
+            super().__init__(reply)
+            self.history = ["stale-message"]
+
+    agent = HistoryAgent(Reply(content="x"))
+    a = Answerer(agent, name="t")
+    a.run("q1")
+    assert agent.history == [], "history must be cleared so one question never leaks into the next"
+    a.run("q2")
+    assert agent.history == []
+
+
 TESTS = [
     ("extract_value: structured payload wins [happy]", t_extract_value_structured_payload),
     ("extract_value: embedded Answer JSON [fallback]", t_extract_value_embedded_json),
@@ -230,6 +244,7 @@ TESTS = [
     ("Answerer.run: refuses inside an event loop [Hidden Failure]", t_answerer_run_raises_inside_event_loop),
     ("transcript: adversarial rounds render verdicts and revisions [integration]", t_transcript_renders_adversarial_rounds),
     ("Answerer: model_name defaults to wrapper name (registry keys) [Hidden Assumption]", t_model_name_defaults_to_wrapper_name),
+    ("Answerer: clears history per case (no cross-case contamination) [Hidden Failure]", t_answerer_clears_history_before_each_case),
     ("benchmark: 12 cases, 8 verifiable + 4 open, exact expected [data]", t_benchmark_shapes),
     ("benchmark: expected answers map to the right prompts [data]", t_benchmark_expected_answers_are_exact),
     ("core cells: no vidbyte import at definition time [contract]", t_core_cells_do_not_import_vidbyte),
