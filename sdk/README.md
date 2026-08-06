@@ -15,6 +15,7 @@ perfect replicas; they will teach you the shape of the real thing.
 | [`droid/droid.ipynb`](droid/droid.ipynb) | **Factory's Droid** — autonomous software engineering agents | The explore → reproduce → fix → verify loop: file and shell tools jailed to a workspace, a strict operating procedure, independent verification, and a structured run report via `TraceOption.continual(ActionTrace)`. |
 | [`deep-research/deep_research.ipynb`](deep-research/deep_research.ipynb) | **OpenAI Deep Research** — long-form research with citations | The planner → researchers → synthesizer pipeline: typed stage boundaries via `output_schema`, search/read tools, and source-attributed findings so the writer can't make uncited claims. |
 | [`sierra-support/sierra_support.ipynb`](sierra-support/sierra_support.ipynb) | **Sierra** — enterprise customer-service agents | Grounded actions over business systems, two-layer guardrails (policy in the prompt *and* hard limits in tool code), structured human escalation, and a code-level audit log. |
+| [`rlm-harness/rlm_harness.ipynb`](rlm-harness/rlm_harness.ipynb) | **Reasoning Language Models** — o1/R1-style generate → verify → refine loops | The RLM blueprint: a generator and a verifier wired through `AdversarialAgent` with typed `Answer`/`Verdict` boundaries, plus an eval harness (`vidbyte.evals`) that measures the RLM against a single-shot baseline and reports the measured uplift. |
 
 ## Running a notebook
 
