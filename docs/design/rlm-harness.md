@@ -45,8 +45,11 @@ mini-benchmark.
 - Produce a "world-class RLM" demonstrably: the RLM must beat the single-shot
   baseline on the harness benchmark, with the review→revise transcript visible
   per question and per-question cost accounted.
-- Conform to the cookbook skill's 7-section notebook structure and update both
-  index READMEs.
+- Conform to the cookbook skill's notebook structure (the skill's 7-section
+  template, extended the same way the accepted `self-refine` sibling extends
+  it: Problem/Description/TOC intro, typed-contracts and harness sections,
+  and no static example-output section — the live cells print the real
+  outputs) and update both index READMEs.
 - Ship a deterministic offline verification script
   (`scripts/test_rlm_harness.py`) that execs only the `# [rlm-core]` notebook
   cells with fake agents — no network, no SDK, no model calls.
@@ -119,13 +122,14 @@ mini-benchmark.
    rates, and total cost — and store both runs in the local eval registry
    (`EvalClient`) so the "world class" evidence is persisted and repeatable.
 6. The benchmark MUST discriminate: the verifiable half uses multi-step
-   questions whose intermediate quantities a rushed single pass loses
-   (buy-3-get-1-free, +50%/−50%, catch-up trains, digit-7 count, dice
-   probability). Acceptance: RLM pass rate ≥ baseline on a real calibration
-   run; if the delta is zero the comparison cell prints an explicit
-   saturation note ("your model already solves the verifiable half
-   single-shot") instead of pretending. All expected answers are pinned and
-   re-verified by the offline script.
+   questions whose intermediate quantities or second operations a rushed
+   single pass loses (buy-3-get-1-free, +50%/−50%, compound interest,
+   halving tanks, permutations, modular days, widget rates, digit-7 count).
+   Acceptance: RLM pass rate ≥ baseline on a real calibration run; the
+   comparison cell pre-commits to an explicit verdict ("supported / not
+   supported by this run / mixed") — a zero delta with zero corrections, or
+   a negative delta, prints "not supported", never a reframe. All expected
+   answers are pinned and re-verified by the offline script.
 7. Every agent (baseline, worker, verifier, judge) MUST run under budget +
    safety middleware (`TokenBudgetMiddleware`, `CostBudgetMiddleware`,
    `RuntimeLimitMiddleware`, `LoopDetectionMiddleware`, `AuditLogMiddleware`,
@@ -148,7 +152,12 @@ mini-benchmark.
     via forked generators selected by the verifier (the blueprint's search
     pillar).
 11. The notebook MUST run top-to-bottom with a single provider key
-    (`OPENAI_API_KEY`), in under ~5 minutes of model time, on Python 3.11+.
+    (`OPENAI_API_KEY`), on Python 3.11+ in stock Jupyter. Live cells use
+    `await ...arun(...)` because Jupyter executes every cell inside its own
+    event loop (autoawait, enabled explicitly in the first cell); the SDK's
+    sync `.run()` variants raise inside an active loop by design (this was
+    verified empirically with ipykernel 7 during the PR build — the sibling
+    notebooks share the latent issue and this one does not).
 12. The offline script `scripts/test_rlm_harness.py` MUST pass deterministically
     with no network: it execs only `# [rlm-core]` cells and drives the loop
     with fake generator/verifier/judge objects.
@@ -350,16 +359,19 @@ def build_grader(case_spec, judge_agent): ...   # ExactMatchGrader() for verifia
   so the log stays one-per-case. Retries are symmetric between arms
   (`ModelRetryMiddleware` on both; `EvalRunner.max_retries` is unused by the
   SDK and is not set). Results render into a stdlib-printed per-case
-  pass/fail/score table, and `EvalClient(db_path=EVALS_DB_PATH).registry` (a
-  property — no call) records both runs; `registry.compare("rlm-benchmark",
-  "baseline", "rlm")` prints the `ComparisonReport`. The comparison cell also
-  prints **flip statistics** from the RLM case log (answers changed after
-  review, wrong drafts corrected, correct drafts drifted wrong, failed cases)
-  and a **pre-commit verdict**: "claim supported / not supported / mixed" —
-  a zero delta with zero corrections prints "not supported by this run",
-  never a reframe. A deterministic core-call count (baseline + RLM + judge
-  calls) is printed; per-question dollars come from `Session.usage()` in
-  Section 9.
+  table whose detail column shows the grader's reason (or the error) on
+  failed rows, so failures are never silent; `EvalClient(db_path=
+  EVALS_DB_PATH).registry` (a property — no call) records both runs;
+  `registry.compare("rlm-benchmark", "baseline", "rlm")` prints the
+  `ComparisonReport`. The comparison cell also prints **flip statistics**
+  from the RLM case log (answers changed after review, wrong drafts
+  corrected, correct drafts drifted wrong, failed cases — with values
+  normalized via `normalize_value` so "24.0" vs "24" never counts as a
+  change) and a **pre-commit verdict**: "supported" only when the delta is
+  positive, or zero with real corrections; a negative delta or zero-with-
+  zero-corrections prints "not supported by this run", never a reframe. A
+  deterministic core-call count (baseline + RLM + judge calls) is printed;
+  per-question dollars come from `Session.usage()` in Section 9.
 
 #### Edge Cases & Error Handling
 - Empty suite → explicit message, never a silent pass.
@@ -464,7 +476,7 @@ SDK-managed state, not application data.
 ## 8. API Changes
 
 N/A — no HTTP/service API. The "RLM API" is the in-process
-`RLM.run(question) -> str` and the harness's
+`await Answerer.arun(question) -> str` and the harness's
 `EvalRunner(rlm, ...).run(suite) -> EvalSuiteResult`, consistent with the
 other cookbook notebooks' plain-Python entry points.
 

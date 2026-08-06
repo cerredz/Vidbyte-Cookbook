@@ -47,6 +47,7 @@ Answerer = CORE["Answerer"]
 BENCHMARK_CASES = CORE["BENCHMARK_CASES"]
 extract_value = CORE["extract_value"]
 value_from_text = CORE["value_from_text"]
+normalize_value = CORE["normalize_value"]
 parse_verdict = CORE["parse_verdict"]
 answer_text = CORE["answer_text"]
 
@@ -134,6 +135,13 @@ def t_parse_verdict_garbage_and_empty():
 def t_value_from_text():
     assert value_from_text('{"value": "24", "reasoning": "r"}') == "24"
     assert value_from_text("plain prose") is None
+
+
+def t_normalize_value():
+    assert normalize_value("24") == normalize_value("24.0") == "24"
+    assert normalize_value("1/6") == "1/6"
+    assert normalize_value("Wednesday") == "wednesday"
+    assert normalize_value(None) is None
 
 
 def t_answer_text_json_and_prose():
@@ -276,6 +284,7 @@ TESTS = [
     ("parse_verdict: JSON embedded in prose (grader's own trick) [Hidden Failure]", t_parse_verdict_embedded_json_in_prose),
     ("parse_verdict: garbage and empty -> None [Silent Failure]", t_parse_verdict_garbage_and_empty),
     ("value_from_text: Answer JSON -> value; prose -> None [Edge Case]", t_value_from_text),
+    ("normalize_value: formatting-only differences compare equal [Hidden Failure]", t_normalize_value),
     ("answer_text: JSON renders value+reasoning; prose passes through [Edge Case]", t_answer_text_json_and_prose),
     ("Answerer.run: extracted value + transcript [happy]", t_answerer_run_returns_extracted_value_and_transcript),
     ("Answerer.arun: async path (EvalRunner contract) [integration]", t_answerer_arun_async_path),
