@@ -209,10 +209,11 @@ Key design decisions:
   graders; the "learned verifier" maps to `RubricGrader`/`LLMJudgeGrader`.
   One conceptual muscle, two jobs — this is the notebook's central teaching
   move and its most creative SDK usage.
-- **Prompt assets, not hand-rolled strings.** The worker prompt is seeded from
-  the SDK's reflexion asset; the judge from the evals judge assets. The
-  notebook then teaches prompt deltas (what the RLM prompt adds: "answer with
-  reasoning in `Answer.reasoning`, final value in `Answer.value`").
+- **Prompt assets, not hand-rolled strings.** The verifier prompt is built
+  from the SDK's `evals.llm_judge` asset (identity-and-scale head); the
+  `reflexion.*` assets are consumed by the reflexion context-window algorithm
+  in Section 9 (they are internal algorithm templates, not drop-in system
+  prompts — the worker prompt is house-style, and the notebook says so).
 - **Core cells are marked `# [rlm-core]`** and import nothing from `vidbyte`
   at definition time (following the in-flight `sakana-fugu` design-doc
   precedent), so `scripts/test_rlm_harness.py` can exec them offline with
@@ -253,9 +254,9 @@ class Verdict(BaseModel):
 
 #### Edge Cases & Error Handling
 - Structured output missing on the worker → fall back to `reply.content` as
-  `value`; missing on the adversary → fall back to a `Verdict(score=0,
-  approved=False, critique="No structured verdict received.")` so the loop
-  still terminates and the failure is visible in the transcript.
+  `value`; missing/unparseable on the adversary → `parse_verdict` returns
+  `None` and the transcript renders the review with its raw content/error —
+  the loop still terminates (rounds are exact) and the failure is visible.
 
 ### 6.2 The `Answerer` harness wrapper (`# [rlm-core]`)
 
@@ -338,27 +339,32 @@ def build_grader(case_spec, judge_agent): ...   # ExactMatchGrader() for verifia
   `ExactMatchGrader` on the extracted `Answer.value` — deterministic, zero
   judge-model calls.
 - Open cases carry a per-case `grader=` of `RubricGrader(judge_runner=
-  judge_runner, rubric=..., threshold=0.7)`; an open case passes when the
-  weighted rubric score ≥ 0.7. The judge is wrapped in a `FreshJudge` that
-  clears history per grading call, so case N never influences the grading of
-  case N+1.
+  judge_runner, rubric=..., threshold=GRADER_THRESHOLD)`; an open case passes
+  when the weighted rubric score ≥ 0.7. The judge is wrapped in a
+  `FreshJudge` that clears history per grading call, so case N never
+  influences the grading of case N+1.
 - Comparison: both arms run sequentially (`concurrency=1`) through
-  `Answerer` wrappers (per-case history isolation); the RLM arm uses
-  `max_retries=0` so the case log stays aligned one-transcript-per-case and
-  the cost stays exact. Results render into a stdlib-printed per-case
-  pass/fail/score table, and `EvalClient(db_path=...).registry` (a property
-  — no call) records both runs; `registry.compare("rlm-benchmark",
-  "baseline", "rlm")` prints the `ComparisonReport` plus a saturation note
-  when the delta is zero. The comparison also prints **flip statistics** from
-  the RLM case log (questions whose initial draft differed from the final
-  answer; wrong drafts the verifier caught and fixed). A deterministic
-  core-call count (baseline + RLM + judge calls) is printed; per-question
-  dollars come from `Session.usage()` in Section 9.
+  `Answerer` wrappers (per-case history isolation); the wrapper clears the
+  RLM's `case_log` before the benchmark so the showcase entry cannot shift
+  the transcripts, and it appends a `kind="error"` entry on any failed case
+  so the log stays one-per-case. Retries are symmetric between arms
+  (`ModelRetryMiddleware` on both; `EvalRunner.max_retries` is unused by the
+  SDK and is not set). Results render into a stdlib-printed per-case
+  pass/fail/score table, and `EvalClient(db_path=EVALS_DB_PATH).registry` (a
+  property — no call) records both runs; `registry.compare("rlm-benchmark",
+  "baseline", "rlm")` prints the `ComparisonReport`. The comparison cell also
+  prints **flip statistics** from the RLM case log (answers changed after
+  review, wrong drafts corrected, correct drafts drifted wrong, failed cases)
+  and a **pre-commit verdict**: "claim supported / not supported / mixed" —
+  a zero delta with zero corrections prints "not supported by this run",
+  never a reframe. A deterministic core-call count (baseline + RLM + judge
+  calls) is printed; per-question dollars come from `Session.usage()` in
+  Section 9.
 
 #### Edge Cases & Error Handling
 - Empty suite → explicit message, never a silent pass.
 - A grader error on one case → recorded as failed with reason, other cases
-  still run (EvalRunner semantics: per-case retry via `max_retries`).
+  still run (EvalRunner semantics).
 - Baseline vs RLM run on the same suite instance (immutable `EvalCase`s), so
   the comparison is apples-to-apples.
 
@@ -400,11 +406,14 @@ middleware list (`build_middleware()` — one guard set per agent). No tools;
 
 - One showcase question run through the RLM: prints each round's verdict and
   the final revision when `VERBOSE=True`, then renders
-  `rlm.last_transcript`/`last_result` (gated on `VERBOSE`).
+  `rlm.last_transcript`/`last_result` (gated on `VERBOSE`). `SHOWCASE` is
+  `BENCHMARK_CASES[0]["prompt"]` so the showcase and the benchmark can never
+  drift apart.
 - The full benchmark comparison (baseline vs RLM, both sequential with
-  per-case history isolation via the wrapper), per-case table, pass-rate
-  deltas, deterministic core-call count, registry comparison. Exact dollars
-  are shown via `Session.usage()` in the turn-it-up section.
+  per-case history isolation via the wrapper), per-case tables, flip
+  statistics, deterministic core-call count, registry comparison, and the
+  pre-commit claim verdict. Per-question dollars are shown via
+  `Session.usage()` in the turn-it-up section.
 - Turn-it-up cells (live code): `ContextWindow.preset.reflexion` applied to a
   text-only worker variant (no `output_schema` — reflexion's trials emit
   plain text); `ContextWindow.preset.multi_provider_agentic_grader`
@@ -414,9 +423,8 @@ middleware list (`build_middleware()` — one guard set per agent). No tools;
   PRICE_PER_TOKEN})` rollups (note: `Session.usage` prices are per-token, not
   per-million — the notebook teaches the unit gotcha); best-of-N via
   `worker.fork(AgentForkSettings(name=...))` + verifier selection.
-- Section 7: realistic example output (benchmark table + one transcript) —
-  from the calibration run if keys are available, else curated with an honest
-  "expected" label.
+- No static "example output" section: the live cells print the real tables
+  and transcripts when run (matching the sibling `self-refine` convention).
 
 ### 6.7 Verification script
 
@@ -424,12 +432,13 @@ middleware list (`build_middleware()` — one guard set per agent). No tools;
 **Type:** New
 
 Loads the notebook JSON, execs `# [rlm-core]` cells in a controlled namespace,
-and drives the loop with fakes: `FakeGenerator` returns a canned `Answer`;
-`FakeVerifier` returns `Verdict`s (first round reject, final round approve);
-`FakeRunner`-style judge returns a `GraderResult`. Asserts: exact round
-counts, verdict→revision handoff, deterministic grading of the verifiable
-subset (no model calls), transcript rendering, empty-suite and
-missing-structured-output fallbacks, and that no `vidbyte` import happened at
+and drives the logic with fake duck-typed replies and agents. Asserts:
+`extract_value`/`value_from_text`/`parse_verdict` (including JSON embedded in
+prose) fallback chains, `answer_text` rendering, `Answerer` run/arun contract
+and event-loop guard, per-case history clearing, one-transcript-per-case
+`case_log` including `kind="error"` entries on failure (so flip statistics
+can never shift alignment), model-name registry keys, the pinned benchmark
+shapes and expected answers, and that no `vidbyte` import happened at
 core-definition time.
 
 ### 6.8 Index README updates
@@ -478,33 +487,36 @@ Counts: **3 created, 2 modified, 0 deleted.**
 ## 10. Testing Plan
 
 ### Offline unit tests (`scripts/test_rlm_harness.py`, no network)
-- `RLM.run` → returns a single string; facade configured with exact
-  `rounds`/`adversaries`.
-- Round count → exactly `1 + rounds * (adversaries + 1)` child calls via a
-  counting fake facade.
-- Verdict→revision handoff → the worker receives the verifier's critique text
-  after a rejected round (assert on forwarded prompt content).
-- `transcript()` → renders initial output, per-round score/critique, final
-  output; handles `last_result=None` (failed run) without raising.
-- Verifiable grading → `ExactMatchGrader` passes/fails exactly on the typed
-  `Answer.value` with no judge model invoked.
-- Fallbacks → missing structured output on worker/verifier degrades to the
-  documented fallback, not a crash.
-- Empty suite → explicit message.
+- `extract_value` fallback chain: typed payload → embedded `Answer` JSON →
+  raw text; `value_from_text` on raw worker text; `parse_verdict` on bare
+  JSON, JSON embedded in prose, and garbage/empty (→ `None`).
+- `answer_text` renders `Answer` JSON as value + reasoning and passes prose
+  through.
+- `Answerer` run/arun contract (extracted value returned, transcript set),
+  the event-loop guard on `run()`, per-case history clearing, model-name
+  registry keys, and a `case_log` that appends exactly one entry per run —
+  including `kind="error"` on a failed run so flip statistics can never
+  shift alignment.
+- Benchmark data: 12 cases, 8 verifiable + 4 open, pinned expected-answer
+  set so the math cannot silently change, rubrics on every open case.
+- Core cells import no `vidbyte` at definition time (offline contract).
+- The full adversarial loop itself (round counts, verdict→revision handoff)
+  is exercised by the fresh-kernel simulation during the PR build, not by
+  this script — the facade requires real `BaseAgent` children, which fakes
+  cannot be.
 
 ### Manual / QA test cases (live, notebook)
 1. Given only `OPENAI_API_KEY`, running the notebook top-to-bottom completes
-   with the benchmark table printed and total cost shown.
+   with the benchmark tables, flip statistics, core-call count, and the
+   pre-commit claim verdict printed.
 2. The showcase question's transcript shows ≥1 review with a typed score and a
-   revision that changed the answer where the verifier rejected the first
-   draft.
-3. Baseline vs RLM pass rates printed; RLM ≥ baseline (asserted softly in
-   narrative; if a model class is so strong the baseline already solves
-   everything, the notebook says so and the review waves rebalance the
-   benchmark toward discrimination).
-4. Registry comparison shows two persisted runs.
-5. Turn-it-up cells run (reflexion worker, agentic grader, session usage
-   rollups, best-of-N pipeline) within budget middleware.
+   revision where the verifier rejected the first draft.
+3. Baseline vs RLM pass rates printed; the pre-commit verdict prints
+   "supported", "not supported by this run" (zero delta and zero
+   corrections), or "mixed" — never a silent reframe.
+4. Registry comparison shows two persisted runs in `EVALS_DB_PATH`.
+5. Turn-it-up cells run (reflexion worker, key-gated agentic grader, session
+   usage rollups, best-of-N via `AgentForkSettings`) within budget middleware.
 
 ---
 

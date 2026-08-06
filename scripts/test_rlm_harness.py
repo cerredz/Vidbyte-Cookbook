@@ -217,15 +217,29 @@ def t_benchmark_expected_answers_are_exact():
     for expected, prompt in pairs:
         by_expected.setdefault(expected, []).append(prompt)
     # The expected-answer set is pinned so the math cannot silently change.
-    assert set(by_expected) == {"24", "750", "21", "12", "135", "5", "19", "1/6"}
+    assert set(by_expected) == {"24", "750", "562", "7", "12", "Wednesday", "25", "19"}
     assert any(p.startswith("A store sells apples") for p in by_expected["24"])
     assert any(p.startswith("You invest $1,000") for p in by_expected["750"])
-    assert any(p.startswith("A recipe needs 2/3 cup") for p in by_expected["21"])
-    assert any(p.startswith("Alice and Bob together paint") for p in by_expected["12"])
-    assert any(p.startswith("A train leaves at 8:15") for p in by_expected["135"])
-    assert any(p.startswith("A shopkeeper marks an item") for p in by_expected["5"])
+    assert any(p.startswith("You deposit $500 at 4%") for p in by_expected["562"])
+    assert any(p.startswith("A tank loses 10%") for p in by_expected["7"])
+    assert any(p.startswith("How many distinct ways") for p in by_expected["12"])
+    assert any(p.startswith("If today is Monday") for p in by_expected["Wednesday"])
+    assert any(p.startswith("A machine produces 15 widgets") for p in by_expected["25"])
     assert any(p.startswith("How many integers between 1 and 100") for p in by_expected["19"])
-    assert any(p.startswith("You roll two fair 6-sided dice") for p in by_expected["1/6"])
+
+
+def t_answerer_logs_failed_cases_without_shifting():
+    class BoomAgent(FakeAgent):
+        def run(self, question):
+            raise RuntimeError("boom")
+
+    a = Answerer(BoomAgent(Reply("x")), name="t")
+    try:
+        a.run("q")
+    except RuntimeError:
+        pass
+    assert len(a.case_log) == 1
+    assert a.case_log[0]["kind"] == "error" and "boom" in a.case_log[0]["error"]
 
 
 def t_core_cells_do_not_import_vidbyte():
@@ -268,6 +282,7 @@ TESTS = [
     ("Answerer.run: refuses inside an event loop [Hidden Failure]", t_answerer_run_raises_inside_event_loop),
     ("transcript: adversarial rounds render verdicts and revisions [integration]", t_transcript_renders_adversarial_rounds),
     ("Answerer: case log appends one transcript per run (flip stats) [integration]", t_answerer_case_log_appends_one_entry_per_run),
+    ("Answerer: failed runs log kind=error, never shift alignment [Hidden Failure]", t_answerer_logs_failed_cases_without_shifting),
     ("Answerer: model_name defaults to wrapper name (registry keys) [Hidden Assumption]", t_model_name_defaults_to_wrapper_name),
     ("Answerer: clears history per case (no cross-case contamination) [Hidden Failure]", t_answerer_clears_history_before_each_case),
     ("benchmark: 12 cases, 8 verifiable + 4 open, exact expected [data]", t_benchmark_shapes),
