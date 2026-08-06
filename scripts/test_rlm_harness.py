@@ -46,6 +46,7 @@ Verdict = CORE["Verdict"]
 Answerer = CORE["Answerer"]
 BENCHMARK_CASES = CORE["BENCHMARK_CASES"]
 extract_value = CORE["extract_value"]
+value_from_text = CORE["value_from_text"]
 parse_verdict = CORE["parse_verdict"]
 answer_text = CORE["answer_text"]
 
@@ -119,10 +120,20 @@ def t_parse_verdict_valid_json():
     assert verdict is not None and verdict.score == 7 and verdict.approved is False
 
 
+def t_parse_verdict_embedded_json_in_prose():
+    verdict = parse_verdict('Here is my review:\n{"score": 9, "approved": true, "critique": "Solid."}\nDone.')
+    assert verdict is not None and verdict.score == 9 and verdict.approved is True
+
+
 def t_parse_verdict_garbage_and_empty():
     assert parse_verdict("not json at all") is None
     assert parse_verdict("") is None
     assert parse_verdict(None) is None
+
+
+def t_value_from_text():
+    assert value_from_text('{"value": "24", "reasoning": "r"}') == "24"
+    assert value_from_text("plain prose") is None
 
 
 def t_answer_text_json_and_prose():
@@ -168,10 +179,20 @@ def t_transcript_renders_adversarial_rounds():
     transcript = a._transcript(agent.reply)
     assert transcript["kind"] == "adversarial"
     assert "27" in transcript["initial"] and "24" in transcript["final"]
+    assert transcript["initial_value"] == "27" and transcript["final_value"] == "24"
     assert len(transcript["rounds"]) == 1
     review = transcript["rounds"][0]["reviews"][0]
     assert review["verdict"] is not None and review["verdict"].score == 4
     assert "24" in transcript["rounds"][0]["revision"]
+
+
+def t_answerer_case_log_appends_one_entry_per_run():
+    agent = FakeAgent(Reply('{"value": "8", "reasoning": "r"}'))
+    a = Answerer(agent, name="t")
+    a.run("q1")
+    a.run("q2")
+    assert len(a.case_log) == 2
+    assert a.case_log[0]["kind"] == "single_shot" and a.case_log[1]["kind"] == "single_shot"
 
 
 def t_model_name_defaults_to_wrapper_name():
@@ -188,7 +209,6 @@ def t_benchmark_shapes():
     assert len(verifiable) == 8 and len(open_cases) == 4
     assert all(c["expected"] is not None for c in verifiable)
     assert all(c["expected"] is None and c["rubric"] for c in open_cases)
-    assert {c["expected"] for c in verifiable} == {"5", "24", "48", "270", "8", "-4", "42"} | {"5"}
 
 
 def t_benchmark_expected_answers_are_exact():
@@ -196,14 +216,16 @@ def t_benchmark_expected_answers_are_exact():
     by_expected = {}
     for expected, prompt in pairs:
         by_expected.setdefault(expected, []).append(prompt)
-    assert any(p.startswith("A bat and a ball") for p in by_expected["5"])
-    assert any(p.startswith("Alice is twice as old") for p in by_expected["5"])
+    # The expected-answer set is pinned so the math cannot silently change.
+    assert set(by_expected) == {"24", "750", "21", "12", "135", "5", "19", "1/6"}
     assert any(p.startswith("A store sells apples") for p in by_expected["24"])
-    assert any(p.startswith("A train covers") for p in by_expected["48"])
-    assert any(p.startswith("A shopkeeper") for p in by_expected["270"])
-    assert any(p.startswith("Pipe A") for p in by_expected["8"])
-    assert any(p.startswith("A jacket") for p in by_expected["-4"])
-    assert any(p.startswith("What is the next number") for p in by_expected["42"])
+    assert any(p.startswith("You invest $1,000") for p in by_expected["750"])
+    assert any(p.startswith("A recipe needs 2/3 cup") for p in by_expected["21"])
+    assert any(p.startswith("Alice and Bob together paint") for p in by_expected["12"])
+    assert any(p.startswith("A train leaves at 8:15") for p in by_expected["135"])
+    assert any(p.startswith("A shopkeeper marks an item") for p in by_expected["5"])
+    assert any(p.startswith("How many integers between 1 and 100") for p in by_expected["19"])
+    assert any(p.startswith("You roll two fair 6-sided dice") for p in by_expected["1/6"])
 
 
 def t_core_cells_do_not_import_vidbyte():
@@ -237,12 +259,15 @@ TESTS = [
     ("extract_value: prose fallback [Hidden Failure]", t_extract_value_prose_fallback),
     ("extract_value: structured without value falls back [Edge Case]", t_extract_value_structured_without_value_falls_back),
     ("parse_verdict: valid JSON [happy]", t_parse_verdict_valid_json),
+    ("parse_verdict: JSON embedded in prose (grader's own trick) [Hidden Failure]", t_parse_verdict_embedded_json_in_prose),
     ("parse_verdict: garbage and empty -> None [Silent Failure]", t_parse_verdict_garbage_and_empty),
+    ("value_from_text: Answer JSON -> value; prose -> None [Edge Case]", t_value_from_text),
     ("answer_text: JSON renders value+reasoning; prose passes through [Edge Case]", t_answer_text_json_and_prose),
     ("Answerer.run: extracted value + transcript [happy]", t_answerer_run_returns_extracted_value_and_transcript),
     ("Answerer.arun: async path (EvalRunner contract) [integration]", t_answerer_arun_async_path),
     ("Answerer.run: refuses inside an event loop [Hidden Failure]", t_answerer_run_raises_inside_event_loop),
     ("transcript: adversarial rounds render verdicts and revisions [integration]", t_transcript_renders_adversarial_rounds),
+    ("Answerer: case log appends one transcript per run (flip stats) [integration]", t_answerer_case_log_appends_one_entry_per_run),
     ("Answerer: model_name defaults to wrapper name (registry keys) [Hidden Assumption]", t_model_name_defaults_to_wrapper_name),
     ("Answerer: clears history per case (no cross-case contamination) [Hidden Failure]", t_answerer_clears_history_before_each_case),
     ("benchmark: 12 cases, 8 verifiable + 4 open, exact expected [data]", t_benchmark_shapes),

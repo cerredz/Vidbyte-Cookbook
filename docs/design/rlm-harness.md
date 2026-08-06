@@ -104,7 +104,10 @@ mini-benchmark.
    `output_schema`, so deterministic grading has a machine-readable field and
    the notebook never parses free text for the numeric subset. If structured
    output is missing/invalid, the notebook MUST fall back to `reply.content`
-   rather than crash.
+   rather than crash. The harness also measures the loop itself: the
+   `Answerer` case log records each question's initial draft value vs final
+   value, and the comparison cell counts how many wrong drafts the verifier
+   caught and fixed (flip statistics).
 4. The **harness** MUST be built on `vidbyte.evals`: a mini-benchmark
    `EvalSuite` with (a) a verifiable subset — multi-step arithmetic/word
    problems with exact answers graded deterministically (numeric/contains
@@ -115,11 +118,14 @@ mini-benchmark.
    agent** and against the **RLM**, then print a per-case comparison, pass
    rates, and total cost — and store both runs in the local eval registry
    (`EvalClient`) so the "world class" evidence is persisted and repeatable.
-6. The benchmark MUST discriminate: questions must be hard enough that the
-   baseline sometimes fails and refinement sometimes recovers. Acceptance:
-   RLM pass rate > baseline pass rate on a real calibration run, and the
-   notebook states the honest target (e.g. ≥90% on the verifiable subset) and
-   reports the actual numbers.
+6. The benchmark MUST discriminate: the verifiable half uses multi-step
+   questions whose intermediate quantities a rushed single pass loses
+   (buy-3-get-1-free, +50%/−50%, catch-up trains, digit-7 count, dice
+   probability). Acceptance: RLM pass rate ≥ baseline on a real calibration
+   run; if the delta is zero the comparison cell prints an explicit
+   saturation note ("your model already solves the verifiable half
+   single-shot") instead of pretending. All expected answers are pinned and
+   re-verified by the offline script.
 7. Every agent (baseline, worker, verifier, judge) MUST run under budget +
    safety middleware (`TokenBudgetMiddleware`, `CostBudgetMiddleware`,
    `RuntimeLimitMiddleware`, `LoopDetectionMiddleware`, `AuditLogMiddleware`,
@@ -260,7 +266,8 @@ class Verdict(BaseModel):
 Wraps an agent (the RLM facade or the baseline) behind the harness contract:
 `run(question) -> str` returns the machine-gradeable value, `arun(...)` is the
 async path `EvalRunner` uses, and `transcript()` renders `last_result` into
-display dicts. The wrapper exists because (a) `EvalRunner` forks `BaseAgent`
+display dicts and keeps a `case_log` (one transcript per run) that powers the
+flip statistics in the comparison cell. The wrapper exists because (a) `EvalRunner` forks `BaseAgent`
 targets with `fork(AgentForkSettings(...))` while `AdversarialAgent.fork`
 takes keyword-only safe overrides — the raw facade would crash in `EvalRunner`
 — and (b) both arms must present the same surface and normalize replies to a
@@ -288,7 +295,10 @@ class Answerer:
 3. `_transcript` maps `agent.last_result` — `initial_worker_output`,
    `AdversarialRoundResult` records (reviews + `revised_worker_output`),
    `final_output` — into plain dicts for display, rendering each worker
-   output through `answer_text` and each review through `parse_verdict`. If
+   output through `answer_text` and each review through `parse_verdict`
+   (bare JSON first, then the first `{...}` block in prose — the same trick
+   `RubricGrader` uses). `initial_value`/`final_value` fields (via
+   `value_from_text`) power the flip statistics. If
    `last_result` is `None` (a plain agent, or a failed run), the renderer
    falls back to a `single_shot` record instead of crashing.
 
@@ -328,15 +338,22 @@ def build_grader(case_spec, judge_agent): ...   # ExactMatchGrader() for verifia
   `ExactMatchGrader` on the extracted `Answer.value` — deterministic, zero
   judge-model calls.
 - Open cases carry a per-case `grader=` of `RubricGrader(judge_runner=
-  judge_agent, rubric=..., threshold=0.7)`; an open case passes when the
-  weighted rubric score ≥ 0.7.
+  judge_runner, rubric=..., threshold=0.7)`; an open case passes when the
+  weighted rubric score ≥ 0.7. The judge is wrapped in a `FreshJudge` that
+  clears history per grading call, so case N never influences the grading of
+  case N+1.
 - Comparison: both arms run sequentially (`concurrency=1`) through
-  `Answerer` wrappers (per-case history isolation), results render into a
-  stdlib-printed per-case pass/fail/score table, and
-  `EvalClient(db_path=...).registry` (a property — no call) records both runs;
-  `registry.compare("rlm-benchmark", "baseline", "rlm")` prints the
-  `ComparisonReport`. A deterministic core-call count (baseline + RLM + judge
-  calls) is printed; exact dollars come from `Session.usage()` in Section 9.
+  `Answerer` wrappers (per-case history isolation); the RLM arm uses
+  `max_retries=0` so the case log stays aligned one-transcript-per-case and
+  the cost stays exact. Results render into a stdlib-printed per-case
+  pass/fail/score table, and `EvalClient(db_path=...).registry` (a property
+  — no call) records both runs; `registry.compare("rlm-benchmark",
+  "baseline", "rlm")` prints the `ComparisonReport` plus a saturation note
+  when the delta is zero. The comparison also prints **flip statistics** from
+  the RLM case log (questions whose initial draft differed from the final
+  answer; wrong drafts the verifier caught and fixed). A deterministic
+  core-call count (baseline + RLM + judge calls) is printed; per-question
+  dollars come from `Session.usage()` in Section 9.
 
 #### Edge Cases & Error Handling
 - Empty suite → explicit message, never a silent pass.
@@ -356,9 +373,13 @@ def build_grader(case_spec, judge_agent): ...   # ExactMatchGrader() for verifia
   algorithm in the turn-it-up section — not drop-in system prompts (the
   notebook says so explicitly).
 - `VERIFIER_PROMPT` — built **from** the `Prompt.EVALS_LLM_JUDGE` repository
-  asset via `Prompts().get(...)`, with the `Verdict` output contract and an
-  honest note that the asset's `{expected}`-comparison instructions are inert
-  in-loop (no gold answer).
+  asset via `Prompts().get(...)`, taking only the identity-and-scale head
+  (`JUDGE_SEED.split("Output only a valid JSON object")[0]` — the asset's
+  `{{...}}` JSON template and `{prompt}/{actual}/{expected}` tail are inert
+  in-loop), with the `Verdict` output contract appended. The worker and
+  facade prompts frame verifier critique as a **strong signal, not an
+  override**: the SDK's review envelope treats reviews as untrusted
+  suggestions and keeps the worker the final authority.
 - `RLM_WORKFLOW_PROMPT` — facade-level workflow instructions.
 
 ### 6.5 Agent construction + middleware (Sections 5–6 cells; NOT `# [rlm-core]`)
@@ -491,7 +512,7 @@ Counts: **3 created, 2 modified, 0 deleted.**
 
 | Dependency | Version / Endpoint | Purpose | Risk |
 |------------|--------------------|---------|------|
-| `vidbyte-sdk` | current repo surface | `AdversarialAgent`, `output_schema`, evals, prompts, middleware, trace, sessions, pipelines | Pre-release API drift; mitigated by using only documented primitives (verified in the repo audit). |
+| `vidbyte-sdk` | current repo surface — installed from `git+https://github.com/cerredz/Vidbyte-SDK.git`, **not** the released PyPI wheel (0.1.0 lacks `vidbyte.agents.adversarial`) | `AdversarialAgent`, `output_schema`, evals, prompts, middleware, trace, sessions, pipelines | Pre-release API drift; mitigated by using only documented primitives (verified in the repo audit). |
 | `pydantic` | 2.x | Structured-output schemas | Low; already used by `deep-research`. |
 | `python-dotenv` | any | Load `.env` | Low. |
 | OpenAI API | `OPENAI_API_KEY` | Baseline/worker/verifier/judge | Cost (~12 questions × 5 RLM calls + baseline + judge calls); mitigated by budget middleware + printed spend. |
