@@ -18,10 +18,11 @@ SDK primitives (an `AdversarialAgent` whose worker generates and whose
 adversary verifies, typed verdicts via `output_schema`, SDK eval graders as the
 RLM's verifiers), and wraps it in a **harness**: a small reasoning benchmark
 graded with `vidbyte.evals` that measures the RLM against a single-shot
-baseline and proves the uplift. The "world class" claim is made honestly and
-measurably: the RLM architecture is the one world-class models use, and the
-harness demonstrates it beating its own baseline on a discriminating
-mini-benchmark.
+baseline and reports the measured uplift. The "world class" claim is made
+honestly and measurably: the RLM architecture is the one world-class models
+use, and the harness demonstrates it beating its own baseline on a
+discriminating mini-benchmark — or explicitly says the claim is not supported
+by the run.
 
 ---
 
@@ -477,8 +478,9 @@ SDK-managed state, not application data.
 
 N/A — no HTTP/service API. The "RLM API" is the in-process
 `await Answerer.arun(question) -> str` and the harness's
-`EvalRunner(rlm, ...).run(suite) -> EvalSuiteResult`, consistent with the
-other cookbook notebooks' plain-Python entry points.
+`await EvalRunner(rlm, ...).arun(suite) -> EvalSuiteResult`, consistent with
+the other cookbook notebooks' plain-Python entry points (cells run inside
+Jupyter's event loop, so live calls are awaited).
 
 ---
 
