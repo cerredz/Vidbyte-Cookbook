@@ -907,4 +907,123 @@ No new services. No Vidbyte platform credentials required — these are `sdk/` e
 
 ---
 
+## 14. Implementation Deviations
+
+Recorded during implementation. Each is a deliberate departure from Sections 4–9,
+with the reason it was necessary.
+
+### 14.1 `CallableStage` instead of `AgentStage` (§6.3, §6.4)
+
+**Deviation:** the design specified `AgentStage` for agent-running workflow stages.
+The implementation uses `CallableStage` with an explicit
+`await self.session(agent).arun(...)`.
+
+**Why:** `AgentStage.run()` calls `agent.arun(prompt)` directly, and with the default
+`fresh_fork=True` it first calls `agent.fork(...)` — a different object. Meanwhile
+`Session.__init__` stores `self._agent = agent` and does **not** bind anything back
+onto the agent, so persistence only happens through `Session.arun`. An `AgentStage`
+therefore runs entirely outside the capture seam: the run succeeds and the exported
+trajectory contains zero agent turns. FR5 requires every agent to be captured, so the
+adapter cannot be used. Documented in both notebooks as a transferable lesson.
+
+### 14.2 Three stages, not six, in the environment generator (FR24)
+
+**Deviation:** FR24 named six stages (`generate → schema_check → dedupe → solvability
+→ discrimination → calibrate`). The implementation has three — `generate`,
+`solvability`, `calibrate`.
+
+**Why:** `schema_check` and `dedupe` are *gates*, and the SDK's gate mechanism is a
+validator, not a stage; they are `CallableValidator`s on `generate`. `discrimination`
+needs the same grader calls as `solvability`, so it is one of three opposing checks
+inside that stage (reference must pass, solver must pass, non-answer must fail),
+yielding three distinct rejection codes. Every gate in FR24 and FR25 is present and
+enforced; only the stage count changed. This also shrinks the transition budget, which
+matters because of 14.3.
+
+### 14.3 `max_transitions` is per-run, not per-notebook (FR28)
+
+**Deviation:** FR28 specified `grid_cells × (1 + MAX_REGENERATIONS) × STAGE_COUNT`.
+The implementation uses `(1 + MAX_REGENERATIONS) × STAGE_COUNT + 3`.
+
+**Why:** the compiled machine is run once **per grid cell** (`machine.arun(...)` per
+cell, with counters and records local to each run by contract), so the budget applies
+per cell. Multiplying by `grid_cells` would have made the guard effectively
+unreachable and let a runaway cycle burn every cell's budget.
+
+### 14.4 A second guarded cycle in graph engineering (FR31–FR33)
+
+**Deviation:** the design bounded only the repair cycle. The implementation adds
+`MAX_TEST_ROUNDS`, a guard on the `design_tests → design_tests` transition, and a
+`design_tests → gave_up` route on `budget_exhausted`.
+
+**Why:** found by `scripts/test_graph_engineering.py`. With a scripted agent that
+keeps returning a too-small suite, the unguarded `needs_more_tests` cycle spun until
+`max_transitions` raised `TransitionLimitError` — a crash rather than a result. Every
+cycle needs its own guard and its own `budget_exhausted` route out of its source
+stage, because a rejected guard redirects from the same source keyed on the guard's own
+code. This became one of the notebook's central lessons.
+
+### 14.5 Retry counters live in the run ledger, not in state
+
+**Deviation:** not specified in the design; discovered from `machine.py`.
+
+**Why:** a validator rejection discards the candidate state and re-routes with the
+committed state, so a counter incremented by a stage would be rolled back on every
+rejection and never advance — an infinite cycle. The run ledger is explicitly
+non-transactional and is the correct home. Both notebooks document this.
+
+### 14.6 `subprocess` instead of `multiprocessing` for candidate code (§6.4)
+
+**Deviation:** the design implied an in-process restricted namespace; the first
+implementation used `multiprocessing`.
+
+**Why:** `multiprocessing` spawn (the default on Windows and macOS) re-imports
+`__main__` to start a child, so a target function defined in a notebook cell is not
+importable and the runner fails outright. A self-contained driver program handed to
+`sys.executable -I` on stdin has no such requirement and behaves identically on every
+platform. This also strengthened the honest caveat: process isolation is not a sandbox.
+
+### 14.7 `SchemaValidator` signature (§6.4)
+
+**Deviation:** the design sketched a JSON-schema dict with an `extractor`. The real
+API is `SchemaValidator(schema, *, selector=..., strict=..., reject_code=...)` where
+`schema` goes through `pydantic.TypeAdapter` — so it takes the `TestSuite` **type** and
+a `selector`.
+
+### 14.8 Verification scripts gained a second layer (§6.5, FR40)
+
+**Deviation:** the design specified stdlib-only scripts. `test_env_generator.py` and
+`test_graph_engineering.py` additionally compile the notebook's **real** `StateGraph`
+and drive every terminal path with fake agents and fake graders, when
+`vidbyte.workflows` is importable; they print `SKIP` and still exit 0 otherwise.
+
+**Why:** the stdlib layer cannot reach route declarations, guard redirects, or cycle
+bounds — and that is where the defects were (14.3, 14.4 were both found this way). No
+API key is required, so the gate stays key-free as FR40 requires. No new files.
+
+### 14.9 Middleware signatures corrected against the SDK
+
+The authoring skill documented `CostBudgetMiddleware(max_cost_usd=...)`,
+`ModelRetryMiddleware(max_retries=...)`, `LoopDetectionMiddleware(max_repeats=...)`,
+and `RuntimeLimitMiddleware(max_iterations=...)`. None of those kwargs exist. The real
+signatures are `CostBudgetMiddleware(max_spend_usd=, cost_per_million_tokens=)`,
+`ModelRetryMiddleware(max_attempts=)`, `LoopDetectionMiddleware(max_repeated_calls=,
+window=)`, and `RuntimeLimitMiddleware(max_elapsed_seconds=, max_model_calls=,
+max_tool_calls=)`. These notebooks use the verified names. **Four pre-existing
+notebooks — `droid`, `deep-research`, `sierra-support`, `self-refine` — still pass the
+non-existent kwargs and would raise `TypeError`.** That is a pre-existing defect
+outside this change's scope; see the handoff follow-ups.
+
+### 14.10 Verification not performed: a live notebook run
+
+FR1 and §11 require one live end-to-end run of each notebook against a real provider.
+**This was not done: no `OPENAI_API_KEY` or `ANTHROPIC_API_KEY` is available in the
+implementation environment, and no `.env` exists in the repo.** Everything reachable
+without a key was verified: notebook JSON validity and cell hygiene, the single-`%pip`
+rule, section ordering, stdlib-only core cells, the pure logic of all three notebooks,
+and real `StateGraph` compilation with every terminal path driven. The live run remains
+the one outstanding gate and is called out in the handoff.
+
+---
+
 END OF DESIGN DOC
