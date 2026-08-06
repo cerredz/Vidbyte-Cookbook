@@ -33,10 +33,22 @@ vidbyte-cookbook/
 ├── .env.example   # copy to .env — every notebook loads it
 ├── api/           # Vidbyte API examples — REST quickstarts and MCP integrations
 └── sdk/           # one self-contained notebook per rebuilt system
-    ├── droid/            # Factory-style autonomous software engineering agent
-    ├── deep-research/    # OpenAI Deep Research-style planner/researcher/synthesizer
-    └── sierra-support/   # Sierra-style guardrailed customer support agent
+    ├── droid/               # Factory-style autonomous software engineering agent
+    ├── deep-research/       # OpenAI Deep Research-style planner/researcher/synthesizer
+    ├── sierra-support/      # Sierra-style guardrailed customer support agent
+    ├── self-refine/         # Reflexion-style planner/worker/debator refinement loop
+    ├── sakana-fugu/         # multi-agent orchestration behind a single model API
+    ├── rlm/                 # Recursive Language Model over a REPL environment
+    ├── rl-env-generator/    # diversified RL tasksets with discriminating verifiers
+    └── graph-engineering/   # AlphaCodium-style flow engineering as a validated graph
 ```
+
+The last three are **harness examples**: they are built on the SDK's
+`vidbyte.harnesses.Harness` envelope and each one ends by exporting a
+`TrajectoryRecord` — task, full multi-agent trajectory, resolved config, and a scalar
+reward — as one JSONL line. They require a newer `vidbyte-sdk` than PyPI currently
+publishes and pin a git commit in their install cell; see
+[`.claude/skills/vidbyte-cookbook-example.md`](.claude/skills/vidbyte-cookbook-example.md).
 
 ## Quickstart
 
@@ -59,6 +71,9 @@ jupyter lab sdk/droid/droid.ipynb
 | [`sdk/sierra-support`](sdk/sierra-support/sierra_support.ipynb) | **Sierra** — a customer-service agent that resolves real issues under hard policy with human escalation | tools as grounded actions, code-level guardrails, structured escalation, audit log |
 | [`sdk/self-refine`](sdk/self-refine/self_refine.ipynb) | **Reflexion / Self-Refine** — a planner → worker → devil's-advocate debator loop that refines an answer until the critic runs out of faults | `output_schema` typed plan + critique, `handoff=` prebuilts, `AgentInput(context_items=...)`, `.fork()`, budget/runtime middleware |
 | [`sdk/sakana-fugu`](sdk/sakana-fugu/sakana_fugu.ipynb) | Sakana AI's **Sakana Fugu** — a multi-agent orchestration system that behaves like a single model: route *direct vs. delegate*, dispatch across a swappable multi-vendor pool, and route around unavailable providers | multi-vendor `BaseAgent` pool, `output_schema` routing plan, a class orchestrator with route-around resilience, budget/resilience middleware |
+| [`sdk/rlm`](sdk/rlm/rlm.ipynb) | **RLM (Recursive Language Model)** — the corpus lives as a variable in a REPL, and the root model navigates it and calls sub-models on slices instead of reading it | `vidbyte.harnesses.Harness` + `self.session()` capture, async `@tool` REPL with in-Python recursion, `agent.get_usage()` cost accounting, `TrajectoryRecord` reward |
+| [`sdk/rl-env-generator`](sdk/rl-env-generator/rl_env_generator.ipynb) | An **RL environment generator** — a diversified taskset whose verifiers are proven to discriminate before anything is accepted | `vidbyte.workflows` `StateGraph` with guards and semantic rejection codes, `vidbyte.evals` graders as verifiers, `output_schema` specs, `taskset.jsonl` + trajectory export |
+| [`sdk/graph-engineering`](sdk/graph-engineering/graph_engineering.ipynb) | **AlphaCodium-style flow engineering** — reflect, design tests, code, run, repair, with the sequence enforced by code rather than by the prompt | `StateGraph` + `SchemaValidator`/`CallableValidator`, ledger-bounded cycles, `StagePolicy`/`RetryPolicy`, `StateMachineResult` as evidence, hidden-test reward |
 | `api/` | — | REST and MCP quickstarts; see [`api/README.md`](api/README.md) for the roadmap. |
 
 ## Requirements
