@@ -1014,11 +1014,42 @@ notebooks — `droid`, `deep-research`, `sierra-support`, `self-refine` — stil
 non-existent kwargs and would raise `TypeError`.** That is a pre-existing defect
 outside this change's scope; see the handoff follow-ups.
 
-### 14.10 Verification not performed: a live notebook run
+### 14.10 Hardening added after adversarial review
+
+Two defects were found by an adversarial pass after implementation and are now fixed
+and regression-tested. Both are additions beyond Sections 4–9.
+
+**The reserved-name guard was porous.** It inspected only top-level `ast.Name`
+assignment targets, so six binding forms clobbered `ctx` unchallenged: tuple
+unpacking, list unpacking, starred targets, walrus, `import json as ctx`, and
+`except E as ctx` — the last also *deletes* the name at block exit, so every later
+cell raises `NameError`. The guard now matches any `Name` in `Store`/`Del` context
+plus the four string-named binders (`ExceptHandler`, `alias`, `FunctionDef`/`ClassDef`,
+`Global`/`Nonlocal`). Function parameters remain allowed: they bind locally and cannot
+reach the module namespace.
+
+**Neither graph was total.** Under the default `ValidatorErrorPolicy.FAIL_CLOSED`, a
+validator that raises becomes a rejection carrying
+`StateMachineSettings.validation_error_outcome` (`"validation_error"`). With no route
+declared, a bug in any gate produced an unroutable-outcome error that hid the real
+exception. Both graphs now route it to their failure terminal.
+
+Three checks were **not** defects, verified against SDK source rather than assumed:
+the run ledger is created per `arun()` (`_WorkflowRun.__init__`), so reusing one
+compiled machine across grid cells is safe; `ContainsAllGrader`, `NumericMatchGrader`
+and `JSONSchemaGrader` each read `expected` the way `VerifierFactory` supplies it; and
+frozen dataclass state containing `frozenset` and pydantic models survives the
+machine's clone path.
+
+### 14.11 Verification not performed: a live notebook run
 
 FR1 and §11 require one live end-to-end run of each notebook against a real provider.
 **This was not done: no `OPENAI_API_KEY` or `ANTHROPIC_API_KEY` is available in the
-implementation environment, and no `.env` exists in the repo.** Everything reachable
+implementation environment, and no `.env` exists in the repo.**
+
+The three adversarial reviews commissioned for this change were also cut short by an
+account spend limit and returned no findings; the review recorded in 14.10 was
+performed inline instead. Everything reachable
 without a key was verified: notebook JSON validity and cell hygiene, the single-`%pip`
 rule, section ordering, stdlib-only core cells, the pure logic of all three notebooks,
 and real `StateGraph` compilation with every terminal path driven. The live run remains
