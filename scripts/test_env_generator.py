@@ -291,6 +291,24 @@ def test_graph_paths() -> None:
     assert strict_outcomes.count("non_discriminating") == 1, f"no retry expected: {strict_outcomes}"
 
 
+def test_raising_validator_is_routed() -> None:
+    """A validator that raises terminates cleanly instead of becoming an unroutable outcome."""
+    ns = load_graph_namespace(NB_PATH)
+    original = ns["TasksetGraph"]._screen_gate
+
+    def explode(self, ctx):
+        raise RuntimeError("deliberate validator bug")
+
+    ns["TasksetGraph"]._screen_gate = explode
+    try:
+        result, _ = drive_graph(ns, FakeVerifiers())
+    finally:
+        ns["TasksetGraph"]._screen_gate = original
+    outcomes = [t.outcome for t in result.transitions]
+    assert result.terminal == "rejected", f"{result.terminal} via {outcomes}"
+    assert "validation_error" in outcomes, outcomes
+
+
 def sdk_is_available() -> bool:
     """Reports whether the workflow layer can be imported for the layer-2 checks."""
     try:
@@ -320,6 +338,7 @@ def main() -> int:
     tests = list(TESTS)
     if sdk_is_available():
         tests.append(test_graph_paths)
+        tests.append(test_raising_validator_is_routed)
     else:
         print("SKIP  test_graph_paths (vidbyte.workflows not importable — install the pinned SDK to cover the graph)")
     failures = 0

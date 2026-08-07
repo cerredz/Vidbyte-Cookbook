@@ -243,6 +243,24 @@ def test_graph_paths() -> None:
     assert "needs_more_tests" in thin_outcomes, thin_outcomes
 
 
+def test_raising_validator_is_routed() -> None:
+    """A validator that raises terminates cleanly instead of becoming an unroutable outcome."""
+    ns = load_graph_namespace(NB_PATH)
+    original = ns["FlowGraph"]._all_green
+
+    def explode(self, ctx):
+        raise RuntimeError("deliberate validator bug")
+
+    ns["FlowGraph"]._all_green = explode
+    try:
+        result, _, _ = drive_flow(ns, full_suite(ns), [CORRECT_CODE])
+    finally:
+        ns["FlowGraph"]._all_green = original
+    outcomes = [t.outcome for t in result.transitions]
+    assert result.terminal == "gave_up", f"{result.terminal} via {outcomes}"
+    assert "validation_error" in outcomes, outcomes
+
+
 def sdk_is_available() -> bool:
     """Reports whether the workflow layer can be imported for the layer-2 checks."""
     try:
@@ -269,6 +287,7 @@ def main() -> int:
     tests = list(TESTS)
     if sdk_is_available():
         tests.append(test_graph_paths)
+        tests.append(test_raising_validator_is_routed)
     else:
         print("SKIP  test_graph_paths (vidbyte.workflows not importable — install the pinned SDK to cover the graph)")
     failures = 0

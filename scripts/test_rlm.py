@@ -107,14 +107,45 @@ def test_stdout_is_truncated_with_a_marker() -> None:
     assert reported >= 5_000, f"truncation marker should report the withheld size, said {reported}"
 
 
+REBIND_ATTACKS = (
+    'ctx = "wiped"',                                    # plain assignment
+    "del ctx",                                          # deletion
+    "llm = None",                                       # a different reserved name
+    "def rlm(a, b): return 1",                          # function shadowing
+    "class ctx: pass",                                  # class shadowing
+    "for ctx in [1]: pass",                             # loop target
+    'ctx, spare = "wiped", 1',                          # tuple unpacking
+    '[ctx] = ["wiped"]',                                # list unpacking
+    "*ctx, tail = [1, 2, 3]",                           # starred target
+    '(ctx := "wiped")',                                 # walrus
+    "import json as ctx",                               # import alias
+    "try:\n    1/0\nexcept Exception as ctx:\n    pass",  # except-as, which also DELETES ctx
+    "ctx += 'x'",                                       # augmented assignment
+)
+
+ALLOWED_SNIPPETS = (
+    "ctx_slice = ctx[:3]\nctx_slice",                   # a merely similar name
+    "len(ctx)",                                         # plain read
+    "def helper(ctx_arg): return len(ctx_arg)\nhelper(ctx)",  # a local parameter is harmless
+)
+
+
 def test_reserved_names_cannot_be_rebound() -> None:
-    """Assigning, deleting, or shadowing ctx/llm/rlm is refused with an explanation."""
-    for snippet in ('ctx = "wiped"', "del ctx", "llm = None", "def rlm(a, b): return 1", "for ctx in [1]: pass"):
-        env, _ = build_environment("abcdef", FakeLeaf())
+    """Every Python binding form that could clobber ctx/llm/rlm is refused, and ctx survives."""
+    for snippet in REBIND_ATTACKS:
+        env, _ = build_environment("ORIGINAL", FakeLeaf(), max_stdout=400)
         out = run(env, snippet)
         assert out.startswith("Refused:"), f"{snippet!r} should be refused, got {out!r}"
-    env, _ = build_environment("abcdef", FakeLeaf())
-    assert "Refused" not in run(env, "ctx_slice = ctx[:3]\nctx_slice"), "shadow-free names must be allowed"
+        survived = run(env, "print(ctx)")
+        assert "ORIGINAL" in survived, f"{snippet!r} clobbered ctx despite refusal: {survived!r}"
+
+
+def test_legitimate_snippets_are_not_over_refused() -> None:
+    """The guard must not block ordinary code that merely mentions a reserved name."""
+    for snippet in ALLOWED_SNIPPETS:
+        env, _ = build_environment("ORIGINAL", FakeLeaf(), max_stdout=400)
+        out = run(env, snippet)
+        assert not out.startswith("Refused:"), f"{snippet!r} should be allowed, got {out!r}"
 
 
 def test_syntax_and_runtime_errors_are_returned_as_text() -> None:
@@ -164,6 +195,7 @@ TESTS = [
     test_namespace_persists_between_calls,
     test_stdout_is_truncated_with_a_marker,
     test_reserved_names_cannot_be_rebound,
+    test_legitimate_snippets_are_not_over_refused,
     test_syntax_and_runtime_errors_are_returned_as_text,
     test_leaf_call_consumes_budget_then_degrades,
     test_recursive_descent_chunks_then_aggregates,
