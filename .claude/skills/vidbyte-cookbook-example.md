@@ -157,6 +157,107 @@ makes the notebook feel real even before someone runs it.
 
 ---
 
+## Harness-example variant
+
+When the example is built on the SDK's `vidbyte.harnesses.Harness` execution
+envelope, sections **0–3 and 7 are unchanged** and sections 4–6 become:
+
+### 4. Config + middleware
+
+**Markdown:** Explain that the config — not the code — is the single source of
+truth for every behavior hyperparameter, so a variant is a config edit. Show the
+equivalent YAML in the markdown even though the notebook passes a dict.
+
+**Code:** Build `CONFIG` as an inline `Mapping` (`Harness.load()` accepts one, so
+the notebook stays a single self-contained file) plus the middleware list.
+
+```python
+CONFIG = {
+    "schema_version": 1,
+    "harness": {"type": "<matches Harness.type>"},
+    "metadata": {"name": "...", "description": "..."},   # excluded from spec_id
+    "agents": [{"name": "root", "provider": PROVIDER, "model": MODEL,
+                "params": {"temperature": 0.2}}],
+    "orchestration": {...},                              # harness-level knobs
+}
+```
+
+The top-level envelope is strict: `schema_version`, `harness`, `agents`, plus
+optional `metadata` and `orchestration`. An unknown or misspelled top-level key
+fails at `load()`. Never put credentials in config — credential-like keys are
+rejected before hashing or persistence.
+
+### 5. Constructing the harness
+
+**Markdown:** Explain `type`/`version` as *code* identity (bumping `version` is a
+code edit, and it is folded into `spec_id`), and explain that `self.session(agent)`
+is the auto-instrument seam so the notebook writes no tracing code.
+
+**Code:**
+```python
+from vidbyte import VidbyteSDK
+from vidbyte.harnesses import Harness
+
+sdk   = VidbyteSDK()
+store = sdk.harnesses.memory_store()               # operational source of truth
+sink  = sdk.harnesses.file_sink("./trajectories.jsonl")   # consented, redacted export
+
+class MyHarness(Harness):
+    type = "my-harness"    # must equal CONFIG["harness"]["type"]
+    version = "1"          # code identity; NOT in the config
+
+    async def run(self, request):
+        agent = self.session(build_agent())        # durable, tagged, full-trace
+        reply = await agent.arun(request["task"])
+        return {"answer": reply.content}
+
+    async def score(self, request, output):
+        return 1.0 if is_correct(output) else 0.0  # optional reward label
+
+harness = MyHarness(store=store, sink=sink, collect=True)   # collect = consent
+harness.load(CONFIG)
+result = await harness.execute(REQUEST, timeout_seconds=300)
+```
+
+### 6. Running + the trajectory record
+
+**Markdown:** Explain what the run produced: `run_id` (unique per execution) vs
+`spec_id` (reusable per config+code variant), and what a `TrajectoryRecord`
+contains.
+
+**Code:** Run `execute()`, then read the JSONL back and print `run_id`,
+`spec_id`, `status`, `reward`, agent count, and total turns.
+
+### Traps that cost real time
+
+- **`self.session(agent)` is the only capture seam.** An agent constructed
+  directly and run inside `run()` works fine, raises nothing, and is *silently
+  absent* from the trajectory. Every agent in a harness run goes through
+  `self.session(...)`.
+- **`self.session()` is only valid during `execute()`** — it raises when no
+  `run_id` exists. Build agents *inside* `run()`, never at module scope.
+- **Keep `run()` async.** A synchronous `run()` body cannot be interrupted by
+  `timeout_seconds` while it blocks.
+- **Collection is fail-open by contract** — a sink failure never fails the run,
+  so the read-back cell must handle a missing file without a traceback.
+- **`score()` only runs on a succeeded run**, and a non-numeric or raising
+  `score()` silently yields `reward: null`.
+
+### Install pin (required for harness examples)
+
+`Harness` and `StateGraph` are **not** in the published PyPI `vidbyte-sdk`
+0.1.0 — `vidbyte/workflows` is absent entirely and `vidbyte/harnesses` is the
+older 2-module namespace client. Harness examples must install from the public
+repo at a pinned commit and assert the imports:
+
+```python
+%pip install -q "vidbyte-sdk @ git+https://github.com/cerredz/Vidbyte-SDK.git@<sha>" python-dotenv pydantic
+```
+
+Swap the git pin for a version pin once the SDK cuts a release containing both.
+
+---
+
 ## Style rules
 
 - No standalone demo-repo setup cells (no "create workspace/seed files" boilerplate — if the agent needs a test target, create it inline in the env cell or as part of a prompt)

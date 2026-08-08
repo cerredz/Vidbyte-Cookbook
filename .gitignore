@@ -14,6 +14,11 @@ sdk/droid/workspace/
 .ipynb_checkpoints/
 *.log
 
+# Harness-example run artifacts (regenerated on every run)
+sdk/*/trajectories.jsonl
+sdk/*/taskset.jsonl
+sdk/*/.vidbyte/
+
 # OS / editor
 .DS_Store
 Thumbs.db
