@@ -20,7 +20,7 @@ Examples for the Vidbyte API: the REST and MCP surface of the learning platform.
 
 ### `docs/`
 
-Design documentation for the cookbook itself — the reasoning behind example selection and structure, not documentation of Vidbyte products. Read this before adding a new example to understand what a cookbook notebook is supposed to prove. It is small � three docs � because most of the reasoning for an example lives in the notebook's own narration.
+Design documentation for the cookbook itself — the reasoning behind example selection and structure, not documentation of Vidbyte products. Read this before adding a new example to understand what a cookbook notebook is supposed to prove. It is small — three docs — because most of the reasoning for an example lives in the notebook's own narration.
 
 #### `docs/design/`
 
